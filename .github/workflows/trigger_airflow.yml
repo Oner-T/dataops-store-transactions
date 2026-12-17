@@ -1,0 +1,66 @@
+name: Trigger Airflow DAG on Main Merge
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  trigger-airflow:
+    # Lokal Docker Airflow icin self-hosted runner; tunnel kullaniyorsan ubuntu-latest yap
+    runs-on: self-hosted
+
+    steps:
+      - name: Wait for Airflow GitDagBundle refresh
+        # refresh_interval 30s oldugu icin yeni commit'in cekilmesine pay birak
+        run: sleep 35
+
+      - name: Trigger Airflow 3 DAG via REST API v2
+        env:
+          AIRFLOW_BASE_URL: ${{ secrets.AIRFLOW_BASE_URL }}
+          AIRFLOW_USERNAME: ${{ secrets.AIRFLOW_USERNAME }}
+          AIRFLOW_PASSWORD: ${{ secrets.AIRFLOW_PASSWORD }}
+          DAG_ID: store_transactions_etl_pipeline
+        run: |
+          set -e
+
+          # 1. JWT token al
+          TOKEN=$(curl -sS --fail -X POST "${AIRFLOW_BASE_URL}/auth/token" \
+            -H "Content-Type: application/json" \
+            -d "{\"username\":\"${AIRFLOW_USERNAME}\",\"password\":\"${AIRFLOW_PASSWORD}\"}" \
+            | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+
+          # 2. GitDagBundle'in DAG'i kaydettigini dogrula
+          DAG_READY=0
+          for i in $(seq 1 18); do
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              "${AIRFLOW_BASE_URL}/api/v2/dags/${DAG_ID}")
+            if [ "${HTTP_CODE}" = "200" ]; then
+              echo "DAG hazir (deneme ${i})."
+              DAG_READY=1
+              break
+            fi
+            echo "Deneme ${i}: HTTP ${HTTP_CODE}, 10 sn sonra tekrar denenecek..."
+            sleep 10
+          done
+          test "${DAG_READY}" = "1"
+
+          # 3. DAG pause durumundaysa aktif et
+          curl -sS --fail -X PATCH "${AIRFLOW_BASE_URL}/api/v2/dags/${DAG_ID}" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d '{"is_paused": false}' > /dev/null
+
+          # 4. Yeni DAG Run tetikle
+          LOGICAL_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          curl -sS --fail -X POST "${AIRFLOW_BASE_URL}/api/v2/dags/${DAG_ID}/dagRuns" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"logical_date\": \"${LOGICAL_DATE}\",
+              \"conf\": {
+                \"git_sha\": \"${{ github.sha }}\",
+                \"triggered_by\": \"github-actions\"
+              }
+            }"
