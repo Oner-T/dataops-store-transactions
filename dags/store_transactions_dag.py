@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.providers.ssh.operators.ssh import SSHOperator
 
-REPO_URL = "https://github.com/<KULLANICI_ADIN>/<REPO_ADIN>.git"
+REPO_URL = "https://github.com/Oner-T/dataops-store-transactions.git"
 APP_DIR = "/home/ssh_train/dataops-store-transactions"
 
 default_args = {
